@@ -37,8 +37,15 @@ jobs:
             exit 1
           fi
 
+      # Pass the files explicitly: `node --test` only learned to expand globs in
+      # Node 22. On 18/20 the pattern reaches node literally, node finds no such
+      # file, and the run "succeeds" having executed zero tests.
       - name: Run tests
-        run: node --test --test-concurrency=1 test/*.test.mjs
+        shell: bash
+        run: |
+          files=$(ls test/*.test.mjs)
+          echo "running: $files"
+          node --test --test-concurrency=1 $files
 
       - name: CLI smoke test (no config → must disable cleanly)
         shell: bash

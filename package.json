@@ -25,7 +25,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test test/*.test.mjs",
+    "test": "node --test test/engine.test.mjs test/install.test.mjs",
     "install:plugin": "node scripts/install.mjs",
     "uninstall:plugin": "node scripts/install.mjs --uninstall",
     "status": "node bin/alma-hindsight.js status"
