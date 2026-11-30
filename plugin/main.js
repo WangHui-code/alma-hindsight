@@ -1720,7 +1720,8 @@ export class MemoryEngine {
           this.sessionStart(),
           new Promise((resolve) => setTimeout(() => resolve(null), this.cfg.injectTimeoutMs)),
         ]);
-      } catch {
+      } catch (e) {
+        this.log("warn", `sessionStart failed during inject: ${e?.message ?? e}`);
         preamble = null;
       }
     }
@@ -2461,11 +2462,16 @@ export async function activate(context) {
 
   const on = (event, handler) => {
     try {
-      const result = context.events?.on?.(event, (...args) => {
+      const result = context.events?.on?.(event, (...args) =>
+        // The promise MUST be returned. Alma's PluginManager awaits every registered
+        // handler and reads the out-param (willSend's second argument) only after that
+        // await resolves; a block-bodied wrapper that swallows the promise registers as
+        // fire-and-forget, so the host inspected an untouched out-param and silently
+        // dropped every injection.
         Promise.resolve(handler(...args)).catch((e) =>
           logger.warn?.(`alma-hindsight: ${event} handler failed: ${e?.message ?? e}`),
-        );
-      });
+        ),
+      );
       if (typeof result === "function") disposers.push(result);
     } catch (e) {
       logger.warn?.(`alma-hindsight: could not subscribe to ${event}: ${e?.message ?? e}`);
@@ -2509,10 +2515,25 @@ export async function activate(context) {
     if (newText === text) return undefined;
     const target = state && typeof state === "object" ? state : null;
     if (target) {
-      if (Array.isArray(target.parts) && target.parts.length) {
-        const idx = target.parts.findIndex((part) => part && part.type === "text" && typeof part.text === "string");
-        if (idx >= 0) target.parts[idx] = { ...target.parts[idx], text: newText };
-        else target.parts.push({ type: "text", text: newText });
+      // The out-param arrives empty ({}): `parts` must be REBUILT from the payload's
+      // parts and ASSIGNED — a new array reference — because the host applies
+      // `parts` only when the reference changed. Its `content` fallback overwrites
+      // EVERY text part with the same string, which duplicated the whole injection
+      // when a message carried several text parts (e.g. a sent-at preamble).
+      const src = Array.isArray(p.parts) ? p.parts : null;
+      if (src && src.length) {
+        let seen = false;
+        const parts = [];
+        for (const part of src) {
+          if (part && typeof part === "object" && part.type === "text" && typeof part.text === "string") {
+            // `text` is the join of all text parts — one part now carries it all.
+            if (seen) continue;
+            seen = true;
+            parts.push({ ...part, text: newText });
+          } else parts.push(part);
+        }
+        if (!seen) parts.push({ type: "text", text: newText });
+        target.parts = parts;
       }
       // Alma prefers `parts` when both are present, so keep content in sync too.
       target.content = newText;
