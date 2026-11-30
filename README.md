@@ -1,6 +1,6 @@
 # alma-hindsight
 
-[![test](https://github.com/OWNER/alma-hindsight/actions/workflows/test.yml/badge.svg)](https://github.com/OWNER/alma-hindsight/actions/workflows/test.yml)
+[![test](https://github.com/WangHui-code/alma-hindsight/actions/workflows/test.yml/badge.svg)](https://github.com/WangHui-code/alma-hindsight/actions/workflows/test.yml)
 
 **给 Alma 加上跨会话的长期记忆。**
 
