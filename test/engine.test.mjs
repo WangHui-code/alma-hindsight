@@ -423,8 +423,9 @@ test("engine: a cold bank gets the five default pages", async () => {
   const cfg = loadConfig({ autoSeed: true });
   const engine = new MemoryEngine({ cfg, cwd: fakeGit.repo, logger: silentLogger() });
   mock.state.createdPages.length = 0;
-  // An empty tree: nothing exists yet.
+  // An empty tree, but the bank already holds a memory (that is what earns pages).
   const client = {
+    listDocuments: async () => [{ id: "conversation:x", tags: [] }],
     tree: async () => [],
     pagesReq: async (_m, _sub, body) => {
       mock.state.createdPages.push({ id: `kp-${body.name}`, ...body });
@@ -451,6 +452,7 @@ test("engine: default pages are not duplicated on a bank that already has them",
   const existing = ["Component map", "Core concepts", "Conventions and patterns", "Key decisions and rationale", "Initiatives and enhancements"];
   let posts = 0;
   const client = {
+    listDocuments: async () => [{ id: "conversation:x", tags: [] }],
     tree: async () => existing.map((name) => ({ kind: "page", id: `kp-${name}`, name })),
     pagesReq: async () => {
       posts++;
@@ -462,10 +464,31 @@ test("engine: default pages are not duplicated on a bank that already has them",
   assert.equal(posts, 0, "no POST is issued at all");
 });
 
+test("engine: an empty bank gets no pages", async () => {
+  // Pages over an empty bank are noise: the server has nothing to synthesise, so it
+  // writes "nothing here qualifies" bodies while the page list advertises five pages
+  // that will never fill in. This is what littered the bank list with empty shells.
+  const cfg = loadConfig({ autoSeed: true });
+  const engine = new MemoryEngine({ cfg, cwd: fakeGit.repo, logger: silentLogger() });
+  let posts = 0;
+  const client = {
+    listDocuments: async () => [],
+    tree: async () => [],
+    pagesReq: async () => {
+      posts++;
+      return { ok: true, json: async () => ({}) };
+    },
+  };
+  const created = await engine.seedDefaultPages(client);
+  assert.equal(created, 0, "nothing is created for a bank with no memory");
+  assert.equal(posts, 0, "no POST is issued at all");
+});
+
 test("engine: page seeding survives a pages API that is down", async () => {
   const cfg = loadConfig({ autoSeed: true });
   const engine = new MemoryEngine({ cfg, cwd: fakeGit.repo, logger: silentLogger() });
   const client = {
+    listDocuments: async () => [{ id: "conversation:x", tags: [] }],
     tree: async () => {
       throw new Error("pages unsupported");
     },

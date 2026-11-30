@@ -41,7 +41,7 @@ const execFileAsync = promisify(execFile);
 // ---------------------------------------------------------------------------
 
 export const PLUGIN_ID = "alma-hindsight";
-export const PLUGIN_VERSION = "0.3.5";
+export const PLUGIN_VERSION = "0.3.6";
 const HARNESS = "alma";
 const USER_AGENT = `alma-hindsight/${PLUGIN_VERSION}`;
 
@@ -1513,6 +1513,20 @@ export class MemoryEngine {
    * never fatal — pages are an enhancement, not a prerequisite for recall.
    */
   async seedDefaultPages(client) {
+    // A page over an empty bank is pure noise: the server has nothing to synthesise,
+    // so it writes a "nothing here qualifies" body and the page list advertises five
+    // pages that will never have content. Wait until the bank holds at least one
+    // memory (git seed, a retained turn, an ingested doc) before creating them.
+    try {
+      const docs = await client.listDocuments(this.cfg.injectTimeoutMs);
+      if (!docs.length) {
+        this.log("debug", "bank is empty — skipping default pages until it has memory");
+        return 0;
+      }
+    } catch {
+      return 0; // cannot tell: do not create pages blind
+    }
+
     let roots;
     try {
       roots = await client.tree(this.cfg.injectTimeoutMs);
