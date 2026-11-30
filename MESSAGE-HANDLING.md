@@ -334,14 +334,25 @@ if (target.length > 100) target = `${target.slice(0, 100)}…`;
 
 | 项 | 原因 |
 |---|---|
-| 工具 turn 语义升级（memory 写入 → assistant） | Alma 有自己的 `MEMORY.md` 体系，agent 写它时值得完整保留，但要先确认 Alma 里这类工具调用的频率 |
 | 引用检测（`summarizeTurns`） | 只用于诊断统计，不影响记忆质量 |
 
+## v0.3.8：工具 turn 语义升级（P2 落地）
+
+频率确认后实施：扫全部 transcript（780 个 action），写记忆文件的只有 10 个（1.3%），
+但每个都是完整结构化笔记——正是「agent 说了什么」而非「agent 触发了什么」。
+且 v0.3.7 的 `ACTION_TARGET_CAP` 把这类调用的正文截掉了，形成回归。
+
+落地（`memoryWriteTextOf`）：
+
+- **检测**：Bash 命令含 heredoc/重定向/`tee`/`sed -i` 且目标是 `MEMORY.md` 或 `memory/` 路径 → 记忆写入；
+  Write/Edit 的 `file_path` 命中记忆路径且带 `content`/`new_string` → 同样。
+- **升级**：完整正文走 `onDidReceive` 记为 **assistant** turn（并触发 retain），
+  不再走 `onToolUse` 的截断 action 路径。`recordTurn` 的 `MAX_TURN_CHARS`（8000）仍是最终上限。
+- **不误伤**：读记忆文件（`cat`/`ls`，无写操作符）和非记忆文件的写入都保持普通 action。
+- **踩坑**：路径正则初版要求 `memory` 前必须有斜杠，实测命令里是相对路径
+  `cat >> memory/2026-11-30.md`（前面是空格）→ 测试抓到后改为 `(?<![a-z0-9])memory[\/\\]`。
+
 ## 测试
-64 → **70**，新增 6 个：
-- `boundQuery` 按 token 成本分配
-- `boundQuery` 不切裂代理对
-- `boundQuery` 容错（0/负数/非字符串）
-- heredoc 只留首行
-- 超长单行被截断并标记
-- WebFetch/WebSearch 能记录目标
+64 → 70 → **73**：
+- v0.3.7 新增 6 个：`boundQuery` token 成本分配 / 不切裂代理对 / 容错 ×3 / heredoc 首行 / 超长截断标记 / WebFetch 目标
+- v0.3.8 新增 3 个：heredoc 笔记全文保留 / 记忆读取与非记忆写入不升级 / Write content 与 Edit new_string

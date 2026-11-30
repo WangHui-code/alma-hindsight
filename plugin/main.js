@@ -2324,6 +2324,43 @@ function mutableMessageText(payload) {
   return null;
 }
 
+// A tool call that WRITES a memory file is not really an action: the note it writes
+// is the agent's own cognitive output — the summary it chose to keep. The official
+// coding-agents plugin upgrades these to full assistant text for the same reason.
+// Without this, ACTION_TARGET_CAP would reduce today's memory note to its first line
+// ("cd ~/.config/alma && cat >> memory/2026-11-30.md << 'EOF'") and the note body —
+// the only valuable part — would never reach the bank.
+const MEMORY_PATH_RE = /MEMORY\.md|(?<![a-z0-9])memory[\/\\]/i;
+const MEMORY_WRITE_OP_RE = />>|<<|\btee\b|sed\s+-i/;
+
+/**
+ * Full text of a memory-file WRITE, or null when the tool call is not one.
+ * Bash-style heredocs/redirects carry the note inline in `command`; Write/Edit-style
+ * calls put the note in `content`/`new_string` against a memory `file_path`.
+ * Reads (no write operator) and non-memory targets stay null → plain action turns.
+ */
+function memoryWriteTextOf(payload) {
+  const p = firstArg(payload);
+  const input = p.args ?? p.input ?? p.arguments ?? p.toolInput ?? p.tool?.input ?? null;
+  if (!input) return null;
+
+  if (typeof input === "string") {
+    return MEMORY_PATH_RE.test(input) && MEMORY_WRITE_OP_RE.test(input) ? input : null;
+  }
+  if (typeof input !== "object") return null;
+
+  const command = typeof input.command === "string" ? input.command : "";
+  if (command && MEMORY_PATH_RE.test(command) && MEMORY_WRITE_OP_RE.test(command)) {
+    return command;
+  }
+
+  const filePath = typeof input.file_path === "string" ? input.file_path : typeof input.path === "string" ? input.path : "";
+  if (!filePath || !MEMORY_PATH_RE.test(filePath)) return null;
+  if (typeof input.content === "string" && input.content.trim()) return input.content;
+  if (typeof input.new_string === "string" && input.new_string.trim()) return input.new_string;
+  return null;
+}
+
 function toolDescriptionOf(payload) {
   const p = firstArg(payload);
   const name = p.toolName ?? p.tool?.name ?? p.tool ?? p.name ?? "";
@@ -2506,8 +2543,9 @@ export async function activate(context) {
   // --- compact action turns in the retained transcript ---------------------
   on("tool.didExecute", async (payload, maybeCtx) => {
     const p = firstArg(payload, maybeCtx);
+    const memText = memoryWriteTextOf(p);
     const description = toolDescriptionOf(p);
-    if (!description) return undefined;
+    if (!description && memText === null) return undefined;
     const threadId = threadIdOf(p);
     // A tool can fire before the thread's first message (or on a resumed thread whose
     // cache entry was evicted), so resolve the workspace here too — otherwise this
@@ -2515,7 +2553,11 @@ export async function activate(context) {
     // lands in the project's bank, and the two transcripts would diverge.
     await primeThreadWorkspace(threadId);
     noteActive(threadId, cwdOf(p));
-    engines.for(cwdOf(p)).onToolUse(threadId, `Used ${description}`);
+    // A memory-file write is the agent's cognitive output (see memoryWriteTextOf):
+    // keep the full note as an assistant turn, not a truncated one-line action.
+    const engine = engines.for(cwdOf(p));
+    if (memText !== null) engine.onDidReceive(threadId, memText);
+    else engine.onToolUse(threadId, `Used ${description}`);
     return undefined;
   });
 
@@ -2617,6 +2659,7 @@ export const internals = {
   primeThreadWorkspace,
   messageTextOf,
   toolDescriptionOf,
+  memoryWriteTextOf,
   buildRetainStamp,
   FileTurnStore,
   documentIdFor,

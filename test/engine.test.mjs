@@ -28,6 +28,7 @@ const {
   stripHindsightBlocks,
   boundQuery,
   toolDescriptionOf,
+  memoryWriteTextOf,
   toolSpecs,
   FileTurnStore,
   documentIdFor,
@@ -248,6 +249,35 @@ test("toolDescriptionOf records a target for web and search tools", () => {
   assert.equal(toolDescriptionOf({ tool: "WebFetch", args: { url: "https://example.com/a" } }), "WebFetch https://example.com/a");
   assert.equal(toolDescriptionOf({ tool: "WebSearch", args: { query: "hindsight memory" } }), "WebSearch hindsight memory");
   assert.equal(toolDescriptionOf({ tool: "mcp__x__read", args: { name: "doc-1" } }), "mcp__x__read doc-1");
+});
+
+test("memoryWriteTextOf keeps the full heredoc note for a memory file", () => {
+  // The note body is the agent's cognitive output; ACTION_TARGET_CAP would otherwise
+  // reduce it to "cd ~/.config/alma && cat >> memory/2026-11-30.md << 'EOF'".
+  const cmd = "cd ~/.config/alma && cat >> memory/2026-11-30.md << 'EOF'\n\n## v0.3.8\nnote body line\nEOF";
+  assert.equal(memoryWriteTextOf({ tool: "Bash", args: { command: cmd } }), cmd);
+
+  // A write via tee counts too.
+  assert.equal(memoryWriteTextOf({ tool: "Bash", args: { command: "echo hi | tee -a ~/.config/alma/MEMORY.md" } }), "echo hi | tee -a ~/.config/alma/MEMORY.md");
+});
+
+test("memoryWriteTextOf leaves memory reads and non-memory writes alone", () => {
+  // Reads (no write operator) stay plain action turns.
+  assert.equal(memoryWriteTextOf({ tool: "Bash", args: { command: "cat ~/.config/alma/memory/2026-11-30.md | head -20" } }), null);
+  assert.equal(memoryWriteTextOf({ tool: "Bash", args: { command: "ls ~/.config/alma/memory/" } }), null);
+  // Writes to regular files are ordinary actions, not memory notes.
+  assert.equal(memoryWriteTextOf({ tool: "Bash", args: { command: "cat > src/app.js << 'EOF'\nconsole.log(1)\nEOF" } }), null);
+  assert.equal(memoryWriteTextOf({ tool: "Write", args: { file_path: "src/app.js", content: "code" } }), null);
+  // Empty/absent payloads never upgrade.
+  assert.equal(memoryWriteTextOf({ tool: "Bash", args: {} }), null);
+  assert.equal(memoryWriteTextOf(null), null);
+});
+
+test("memoryWriteTextOf takes Write content and Edit new_string for memory paths", () => {
+  assert.equal(memoryWriteTextOf({ tool: "Write", args: { file_path: "C:\\cfg\\alma\\MEMORY.md", content: "# notes\nbody" } }), "# notes\nbody");
+  assert.equal(memoryWriteTextOf({ tool: "Edit", args: { file_path: "/root/.config/alma/memory/a.md", old_string: "a", new_string: "b" } }), "b");
+  // A memory path with no text to keep degrades to a normal action.
+  assert.equal(memoryWriteTextOf({ tool: "Write", args: { file_path: "/x/memory/a.md", content: "  " } }), null);
 });
 
 test("stripHindsightBlocks removes injected blocks for clean retention", () => {

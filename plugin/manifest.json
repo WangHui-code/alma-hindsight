@@ -1,7 +1,7 @@
 {
   "id": "alma-hindsight",
   "name": "Alma Hindsight Memory",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "description": "Hindsight long-term memory for Alma: session-start recall injection, automatic conversation retain, per-repo bank routing, git history ingestion and pages tools, aligned with the Pi coding-agents plugin.",
   "author": {
     "name": "alma-hindsight contributors"
