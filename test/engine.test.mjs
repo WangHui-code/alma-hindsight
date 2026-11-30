@@ -26,6 +26,8 @@ const {
   buildPagesPreamble,
   buildMemoryBlock,
   stripHindsightBlocks,
+  boundQuery,
+  toolDescriptionOf,
   toolSpecs,
   FileTurnStore,
   documentIdFor,
@@ -175,6 +177,77 @@ test("memory block renders recall results and the goal", () => {
   assert.match(block, /Use apiToken from the config\./);
   assert.match(block, /fix login/);
   assert.match(block, /<\/hindsight_memory>$/);
+});
+
+test("boundQuery spends the budget by token cost, not character count", () => {
+  // A character budget lets a Chinese or emoji-heavy first message cost 3-8x the
+  // tokens of an English one; the recall query would then exceed what the server
+  // accepts even though both are "the same length".
+  const ascii = "a".repeat(4000);
+  const cjk = "中".repeat(4000);
+  const emoji = "😄".repeat(4000);
+
+  const asciiCut = boundQuery(ascii, 500);
+  const cjkCut = boundQuery(cjk, 500);
+  const emojiCut = boundQuery(emoji, 500);
+
+  // Budget is spent per code point, so compare code points — not .length, where an
+  // emoji counts as 2 UTF-16 units and would look artificially generous.
+  const cps = (s) => [...s].length;
+
+  assert.equal(cps(asciiCut), 1000, "ASCII: 0.5 tokens/char → 1000 chars at 500 tokens");
+  assert.equal(cps(cjkCut), 166, "CJK: 3 tokens/char → ~166 chars at 500 tokens");
+  assert.equal(cps(emojiCut), 125, "emoji: 4 tokens/char → 125 chars at 500 tokens");
+  assert.ok(cps(asciiCut) > cps(cjkCut), "ASCII keeps more characters than CJK");
+  assert.ok(cps(cjkCut) > cps(emojiCut), "CJK keeps more characters than emoji");
+});
+
+test("boundQuery never splits a surrogate pair", () => {
+  // Truncating mid-emoji yields a lone surrogate, which corrupts the JSON body.
+  for (const n of [1, 2, 3, 7, 13, 42]) {
+    const text = "a".repeat(n) + "😄".repeat(50);
+    const cut = boundQuery(text, 100);
+    for (let i = 0; i < cut.length; i++) {
+      const c = cut.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff) {
+        const next = cut.charCodeAt(i + 1);
+        assert.ok(next >= 0xdc00 && next <= 0xdfff, `lone high surrogate at ${i} for n=${n}`);
+        i++;
+      } else {
+        assert.ok(!(c >= 0xdc00 && c <= 0xdfff), `lone low surrogate at ${i} for n=${n}`);
+      }
+    }
+  }
+});
+
+test("boundQuery tolerates nonsense budgets", () => {
+  assert.equal(boundQuery("hello", 0), "", "a zero budget yields nothing");
+  assert.equal(boundQuery("hello", -5), "", "a negative budget yields nothing");
+  assert.equal(boundQuery(null, 100), "", "non-string input yields nothing");
+  assert.equal(boundQuery("hi", 1000), "hi", "text under budget passes through unchanged");
+});
+
+test("toolDescriptionOf keeps a long heredoc out of the transcript", () => {
+  // Only the first line is kept: a 500-line script would otherwise be re-sent in
+  // every turn's transcript, and the whole point of an action turn is to name a target.
+  const longScript = "cat > /tmp/x <<'EOF'\n" + "line\n".repeat(500) + "EOF";
+  const line = toolDescriptionOf({ tool: "Bash", args: { command: longScript } });
+  assert.equal(line, "Bash cat > /tmp/x <<'EOF'", "only the first line survives");
+  assert.ok(line.length <= 120, `action line must stay short, got ${line.length}`);
+
+  // A single very long first line is capped and marked.
+  const oneLongLine = "echo " + "x".repeat(400);
+  const capped = toolDescriptionOf({ tool: "Bash", args: { command: oneLongLine } });
+  assert.ok(capped.length <= 110, `capped line must stay short, got ${capped.length}`);
+  assert.ok(capped.endsWith("…"), "a capped target is marked");
+});
+
+test("toolDescriptionOf records a target for web and search tools", () => {
+  // These tools carry no file_path/command, so the old key list produced a bare
+  // "Used WebFetch" with the URL dropped.
+  assert.equal(toolDescriptionOf({ tool: "WebFetch", args: { url: "https://example.com/a" } }), "WebFetch https://example.com/a");
+  assert.equal(toolDescriptionOf({ tool: "WebSearch", args: { query: "hindsight memory" } }), "WebSearch hindsight memory");
+  assert.equal(toolDescriptionOf({ tool: "mcp__x__read", args: { name: "doc-1" } }), "mcp__x__read doc-1");
 });
 
 test("stripHindsightBlocks removes injected blocks for clean retention", () => {

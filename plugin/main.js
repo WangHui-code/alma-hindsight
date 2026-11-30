@@ -41,7 +41,7 @@ const execFileAsync = promisify(execFile);
 // ---------------------------------------------------------------------------
 
 export const PLUGIN_ID = "alma-hindsight";
-export const PLUGIN_VERSION = "0.3.6";
+export const PLUGIN_VERSION = "0.3.7";
 const HARNESS = "alma";
 const USER_AGENT = `alma-hindsight/${PLUGIN_VERSION}`;
 
@@ -57,6 +57,13 @@ const DEFAULT_SEED_LIMIT = 300;
 const DEFAULT_DEEPEN_LIMIT = 30; // Pi's daemon deepens up to 300; in-process we default lower
 const DEFAULT_INJECT_TIMEOUT_MS = 15_000;
 const DEFAULT_INJECT_QUERY_MAX_CHARS = 4000; // bounds the recall request body for a huge first message
+// The recall query is bounded by TOKEN COST, not character count: a 4000-character
+// run of emoji costs 8x the tokens of 4000 ASCII characters, so a character budget
+// lets a non-Latin first message blow past the server's input limit while an English
+// one sails through. Costs are UTF-8 byte counts (ASCII 0.5, Latin/Greek 2, CJK 3,
+// emoji/rare 4) — the same table the official coding-agents plugin uses.
+const DEFAULT_INJECT_QUERY_MAX_TOKENS = 500;
+const ACTION_TARGET_CAP = 100; // an action turn names its target; a 5k heredoc is not a name
 const DEFAULT_REFLECT_TIMEOUT_MS = 60_000;
 const DEFAULT_REFLECT_BUDGET = "mid";
 const PAGE_SEARCH_LIMIT = 8;
@@ -219,6 +226,7 @@ export function loadConfig(overrides = {}) {
     // 1s floor: a 0ms timeout aborts the request before it is sent.
     injectTimeoutMs: num(raw.injectTimeoutMs, DEFAULT_INJECT_TIMEOUT_MS, { min: 1_000, max: 300_000 }),
     injectQueryMaxChars: num(raw.injectQueryMaxChars, DEFAULT_INJECT_QUERY_MAX_CHARS, { min: 1, max: 100_000 }),
+    injectQueryMaxTokens: num(raw.injectQueryMaxTokens, DEFAULT_INJECT_QUERY_MAX_TOKENS, { min: 1, max: 20_000 }),
     reflectTimeoutMs: num(raw.reflectTimeoutMs, DEFAULT_REFLECT_TIMEOUT_MS, { min: 1_000, max: 600_000 }),
     reflectBudget: ["low", "mid", "high"].includes(raw.reflectBudget) ? raw.reflectBudget : DEFAULT_REFLECT_BUDGET,
     recallOptions: raw.recallOptions && typeof raw.recallOptions === "object" ? raw.recallOptions : {},
@@ -1122,6 +1130,32 @@ export function buildMemoryBlock(observations, goal) {
   return `<hindsight_memory>\n${header}\n${body}${goalBlock}\n</hindsight_memory>`;
 }
 
+/**
+ * Cut text at a TOKEN budget instead of a character count.
+ *
+ * Two properties matter here and a plain `slice` has neither:
+ *  - It never splits a surrogate pair, because it iterates code points and adds each
+ *    one's UTF-16 length to `end`, so `slice(0, end)` always lands on a boundary.
+ *  - The budget is spent by UTF-8 cost, so a Chinese or emoji-heavy first message
+ *    gets the same *token* allowance as an English one instead of 3-8x more.
+ *
+ * Costs mirror the official coding-agents plugin: ASCII 0.5, Latin/Greek/Cyrillic 2,
+ * BMP 3, astral (emoji, rare CJK) 4 — i.e. roughly bytes per token.
+ */
+export function boundQuery(text, maxTokens = DEFAULT_INJECT_QUERY_MAX_TOKENS) {
+  if (typeof text !== "string") return "";
+  if (!(maxTokens > 0)) return "";
+  let cost = 0;
+  let end = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    cost += cp < 128 ? 0.5 : cp < 2048 ? 2 : cp < 65536 ? 3 : 4;
+    if (cost > maxTokens) break;
+    end += ch.length;
+  }
+  return text.slice(0, end);
+}
+
 /** Remove our own injected blocks so retained transcripts stay clean (Pi: stripInjectedMemory). */
 export function stripHindsightBlocks(text) {
   if (typeof text !== "string") return text ?? "";
@@ -1707,8 +1741,11 @@ export class MemoryEngine {
     let observations = [];
     if (client) {
       try {
-        const max = this.cfg.injectQueryMaxChars;
-        const query = cleanText.length > max ? cleanText.slice(0, max) : cleanText;
+        // Bound by token cost first, then by the legacy character cap so an existing
+        // injectQueryMaxChars setting still means something. Both cuts are safe on
+        // code-point boundaries (boundQuery guarantees it; the slice is on an already
+        // bounded string and only applies when the char cap is the tighter one).
+        const query = boundQuery(cleanText, this.cfg.injectQueryMaxTokens).slice(0, this.cfg.injectQueryMaxChars);
         observations = await client.recallObservations(query, { timeoutMs: this.cfg.injectTimeoutMs });
       } catch {
         observations = []; // recall is best-effort; the preamble alone is still valuable
@@ -2294,14 +2331,28 @@ function toolDescriptionOf(payload) {
   // arguments are under `args`, which the first version never looked at, so every
   // action turn degraded to a bare "Used Bash" with the command/file path dropped.
   const input = p.args ?? p.input ?? p.arguments ?? p.toolInput ?? p.tool?.input ?? null;
-  const target =
-    input && typeof input === "object"
-      ? input.file_path ?? input.path ?? input.file ?? input.command ?? input.pattern ?? ""
-      : typeof input === "string"
-        ? input
-        : "";
+  // Same key order the official plugin uses, so web/search tools record a target too
+  // (query/url/name) instead of degrading to a bare "Used WebFetch".
+  const TARGET_KEYS = ["file_path", "path", "notebook_path", "command", "pattern", "query", "url", "name", "id"];
+  let target = "";
+  if (input && typeof input === "object") {
+    for (const k of TARGET_KEYS) {
+      const v = input[k];
+      if (typeof v === "string" && v.trim()) {
+        target = v.trim();
+        break;
+      }
+    }
+    if (!target && typeof input.file === "string") target = input.file;
+  } else if (typeof input === "string") {
+    target = input.trim();
+  }
+  // An action turn names its target; a 5k-character heredoc is not a name, and letting
+  // it through puts a whole script in the transcript on every turn that runs it.
+  target = target.split("\n")[0];
+  if (target.length > ACTION_TARGET_CAP) target = `${target.slice(0, ACTION_TARGET_CAP)}…`;
   const parts = [String(name || "tool")];
-  if (target) parts.push(String(target));
+  if (target) parts.push(target);
   return parts.join(" ");
 }
 
@@ -2556,6 +2607,7 @@ export const internals = {
   buildMemoryBlock,
   toolGuide,
   stripHindsightBlocks,
+  boundQuery,
   seedGitLog,
   deepenRecentCommits,
   deepenCommit,

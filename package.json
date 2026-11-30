@@ -1,6 +1,6 @@
 {
   "name": "alma-hindsight",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "private": true,
   "type": "module",
   "description": "Hindsight long-term memory for Alma — session recall injection, turn-based retention, per-repo bank routing, git history ingestion, pages tools.",
