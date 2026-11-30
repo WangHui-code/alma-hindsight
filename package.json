@@ -1,0 +1,33 @@
+{
+  "name": "alma-hindsight",
+  "version": "0.3.5",
+  "private": true,
+  "type": "module",
+  "description": "Hindsight long-term memory for Alma — session recall injection, turn-based retention, per-repo bank routing, git history ingestion, pages tools.",
+  "license": "MIT",
+  "keywords": [
+    "alma",
+    "alma-plugin",
+    "hindsight",
+    "memory",
+    "long-term-memory",
+    "coding-agent"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "plugin/",
+    "bin/",
+    "mcp/",
+    "scripts/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "install:plugin": "node scripts/install.mjs",
+    "uninstall:plugin": "node scripts/install.mjs --uninstall",
+    "status": "node bin/alma-hindsight.js status"
+  }
+}

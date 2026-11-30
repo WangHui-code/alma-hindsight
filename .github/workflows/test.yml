@@ -1,0 +1,62 @@
+name: test
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: node ${{ matrix.node }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [18, 20, 22]
+        # Node 18 on macOS ARM is slow to provision and adds little signal.
+        exclude:
+          - os: macos-latest
+            node: 18
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      # No `npm install`: the plugin has zero runtime dependencies and the test
+      # suite only uses node: builtins. That is the point — a checkout is runnable.
+      - name: Verify zero dependencies
+        shell: bash
+        run: |
+          if [ -f package-lock.json ] || [ -d node_modules ]; then
+            echo "::error::unexpected dependency artefacts in the repository"
+            exit 1
+          fi
+
+      - name: Run tests
+        run: node --test --test-concurrency=1 test/*.test.mjs
+
+      - name: CLI smoke test (no config → must disable cleanly)
+        shell: bash
+        env:
+          HINDSIGHT_CONFIG: /nonexistent/coding-agent.json
+        run: |
+          out=$(node bin/alma-hindsight.js status 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -q "memory disabled" \
+            || { echo "::error::an unconfigured install must disable with a clear reason"; exit 1; }
+
+      - name: Install script dry run
+        shell: bash
+        env:
+          ALMA_CONFIG_DIR: ${{ runner.temp }}/alma-config
+        run: |
+          node scripts/install.mjs
+          test -f "$ALMA_CONFIG_DIR/plugins/alma-hindsight/manifest.json" \
+            || { echo "::error::install did not place manifest.json at the plugin root"; exit 1; }
+          test -f "$ALMA_CONFIG_DIR/plugins/alma-hindsight/main.js" \
+            || { echo "::error::install did not place main.js"; exit 1; }

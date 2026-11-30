@@ -1,0 +1,15 @@
+node_modules/
+npm-debug.log*
+yarn-error.log*
+
+# Local install / runtime artefacts
+*.log
+.DS_Store
+Thumbs.db
+.cache/
+coverage/
+
+# Never commit a real config: it holds the API token
+config.json
+coding-agent.json
+.env
